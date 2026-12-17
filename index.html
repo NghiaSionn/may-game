@@ -942,22 +942,29 @@ micBtn.onclick=()=>{
   if(location.protocol==='file:'&&!fileTipShown){fileTipShown=true;setTimeout(()=>flashPh('Mẹo: mở game qua đường link web thì trình duyệt sẽ nhớ quyền mic'),1500)}
 };
 // giữ một luồng micro mở suốt lúc mic bật, để trình duyệt không phải xin quyền lại mỗi lần nhận giọng nói tự khởi động lại
-let micStream=null,fileTipShown=false;
+let micStream=null,fileTipShown=false,voiceBuf='',voiceT=0;
 async function holdMic(){
   if(micStream||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;
   try{micStream=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){}
 }
 function releaseMic(){if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null}}
-function stopMic(msg){micOn=false;releaseMic();pendingVoice='';micBtn.classList.remove('on');micBtn.title='Nói chuyện với Mây bằng giọng nói';
+function stopMic(msg){micOn=false;releaseMic();pendingVoice='';voiceBuf='';clearTimeout(voiceT);micBtn.classList.remove('on');micBtn.title='Nói chuyện với Mây bằng giọng nói';
   try{rec&&rec.stop()}catch(e){}inp.placeholder=PH;if(msg)flashPh(msg);updInput()}
 function voiceSay(t){t=t.trim();if(!t)return;
   if(!busy&&INPUT_PHASES.includes(phase)){inp.value='';send(t)}else{pendingVoice=t;inp.value=t}} // Mây đang nói thì giữ lại, nói xong sẽ gửi
 function startRec(){
-  rec=new SR();rec.lang='vi-VN';rec.interimResults=true;rec.continuous=true;rec.maxAlternatives=1;
+  rec=new SR();rec.lang='vi-VN';rec.interimResults=true;rec.continuous=true;rec.maxAlternatives=5;
   rec.onstart=()=>{listening=true;if(!phT)inp.placeholder='🎙️ Mic đang bật, cứ nói chuyện với Mây (bấm mic để tắt)'};
   rec.onresult=e=>{let interim='';
-    for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)voiceSay(r[0].transcript);else interim+=r[0].transcript}
-    if(interim)inp.value=interim};
+    for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];
+      if(r.isFinal){ // trong mấy cách nghe, chọn câu có nhiều từ Mây hiểu nhất
+        let best=r[0].transcript,bs=-1;if(!VOC)buildVoc();
+        for(let j=0;j<r.length;j++){const sc=vocScore(r[j].transcript);if(sc>bs){bs=sc;best=r[j].transcript}}
+        voiceBuf=(voiceBuf+' '+best).trim()}
+      else interim+=r[0].transcript}
+    inp.value=(voiceBuf+' '+interim).trim();
+    // người chơi ngừng nói một chút mới gửi, để câu dài không bị cắt làm đôi
+    clearTimeout(voiceT);if(voiceBuf)voiceT=setTimeout(()=>{const t=voiceBuf;voiceBuf='';voiceSay(t)},interim?1600:900)};
   rec.onerror=e=>{const fatal={'not-allowed':'Chưa có quyền dùng micro, hãy cho phép trình duyệt dùng mic','service-not-allowed':'Trình duyệt chặn nhận giọng nói ở trang này','audio-capture':'Không tìm thấy micro','network':'Nhận giọng nói cần kết nối mạng'}[e.error];
     if(fatal)stopMic(fatal)};
   // Chrome tự ngắt sau một lúc im lặng → tự bật lại nếu người chơi chưa tắt mic
@@ -969,7 +976,40 @@ function send(t){t=t.trim();if(!t||busy||!INPUT_PHASES.includes(phase))return;in
 
 /* ================== HIỂU TIẾNG NGƯỜI ================== */
 const strip=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/g,'d').normalize('NFC');
-function prep(raw){const low=raw.toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]+/gu,' ').trim();const st=strip(low);return{acc:' '+low+' ',plain:' '+st+' ',marks:low!==st,q:raw.includes('?')}}
+// Bộ từ Mây biết: gom từ mọi bảng từ khóa, dùng để sửa lỗi gõ sai / mic nghe sai dấu
+let VOC=null;
+const COMMON=new Set('khong duoc nhung nguoi nhieu chung minh nhanh trong ngoai muon biet thich dang chua them thuc that nhin thay nghe chao'.split(' '));
+function buildVoc(){
+  const acc=new Set(),byPlain=new Map(),strict=new Set();
+  const lists=[K,K2,K3,K4].flatMap(t=>Object.values(t)).concat([RUDE,KIND5,BACK5]);
+  for(const l of lists)for(let k of l){const only=k[0]==='!';if(only)k=k.slice(1);
+    for(const w of k.split(' ')){const pl=strip(w);if(only)strict.add(pl);acc.add(w);if(!byPlain.has(pl))byPlain.set(pl,new Set());byPlain.get(pl).add(w)}}
+  for(const pl of strict)byPlain.delete(pl); // từ có dấu "!" chỉ khớp khi gõ đúng dấu
+  VOC={acc,byPlain,plains:[...byPlain.keys()].filter(w=>w.length>=5)};
+}
+function near1(a,b){ // khác nhau tối đa 1 chữ (thêm/bớt/đổi/đảo 2 chữ liền nhau)
+  if(a===b)return true;const la=a.length,lb=b.length;if(Math.abs(la-lb)>1)return false;
+  let i=0;while(i<la&&i<lb&&a[i]===b[i])i++;
+  if(la===lb)return a.slice(i+1)===b.slice(i+1)||(a[i]===b[i+1]&&a[i+1]===b[i]&&a.slice(i+2)===b.slice(i+2));
+  return la>lb?a.slice(i+1)===b.slice(i):a.slice(i)===b.slice(i+1);
+}
+function fixWord(w,marks){
+  if(VOC.acc.has(w))return w;const pl=strip(w);if(pl.length<3)return w;
+  const same=VOC.byPlain.get(pl);
+  if(same){if(marks&&same.size===1)return [...same][0];return w}
+  if(pl.length<4)return w; // sai dấu: "nem" → "nệm"
+  if(COMMON.has(pl))return w;
+  const c=VOC.plains.filter(v=>near1(pl,v));
+  return c.length===1?[...VOC.byPlain.get(c[0])][0]:w; // gõ nhầm 1 chữ: "thnag" → "thang"
+}
+function prep(raw){if(!VOC)buildVoc();
+  const low0=raw.toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]+/gu,' ').trim();const marks=low0!==strip(low0);
+  const toks=low0?low0.split(' ').map(w=>fixWord(w,marks)):[];const low=toks.join(' ');const st=strip(low);
+  return{acc:' '+low+' ',plain:' '+st+' ',marks,q:raw.includes('?'),n:toks.length,raw}}
+// câu dài có kèm "không biết…" vẫn là câu trả lời, không phải xin gợi ý
+const wantHint=p=>has(p,['gợi ý','goi y','hint','help','giúp mình với','giúp tôi với'])||(p.n<=6&&has(p,K.hint));
+// đếm số từ Mây hiểu trong một câu, để chọn câu mic nghe đúng nhất
+function vocScore(t){const p=prep(t);return p.acc.trim().split(' ').filter(w=>w&&VOC.acc.has(w)).length}
 function has(p,list){return list.some(k=>{let only=k[0]==='!';if(only)k=k.slice(1);if(p.acc.includes(' '+k+' '))return true;return !p.marks&&!only&&p.plain.includes(' '+strip(k)+' ')})}
 const K={
   hint:['gợi ý','goi y','hint','làm sao','phải làm gì','bí quá','không biết','giúp mình với','giúp tôi với','help'],
@@ -1008,7 +1048,16 @@ let fails=0,knowsLadder=false,askFails=0,lastFall=-1;
 const foundRun={1:new Set(),2:new Set(),3:new Set(),4:new Set(),5:new Set()};
 const FALL=['Hửm? Mình chưa hiểu lắm… 🤔','Mình mới ra đời, nhiều chữ mình chưa biết lắm.','Ơ… bạn nói kiểu khác được không? Mình hơi chậm hiểu 😅'];
 const hint=()=>level===1?hintStep():level===2?hint2():level===3?hint3():level===4?hint4():hint5();
-async function failed(text){fails++;await say(text);if(fails===2||fails===4||fails===6){fails--;await hint()}}
+async function failed(text){fails++;await say(text);if(fails===2||fails===4||fails===6){fails--;await hint();return true}return false}
+// không hiểu thì nhắc lại lời người chơi và kéo câu chuyện về việc đang làm, thay vì chỉ nói "không hiểu"
+const STEER={1:'Mình chỉ biết là bé mèo kia đang kẹt trên cây, run lắm…',2:'Em bé vẫn đang khóc tìm mẹ kìa…',3:'Tí với Na vẫn còn giận nhau kìa…',4:'Ông vẫn đang cố nhớ lại gương mặt bà…'};
+async function fallback(raw){
+  const w=raw.trim().split(/\s+/),echo=w.slice(0,6).join(' ')+(w.length>6?'…':'');
+  lastFall=(lastFall+1)%3;
+  const line=[`*"${echo}"*… Hửm, câu này mình chưa hiểu lắm 🤔`,`Bạn nói *"${echo}"* hả? Mình mới ra đời, nhiều chữ mình chưa biết.`,`Ơ… *"${echo}"* là sao nhỉ? Bạn nói kiểu khác được không? 😅`][lastFall];
+  const hinted=await failed(line);setEmo('confused');
+  if(!hinted&&lastFall!==1&&STEER[level])await say(STEER[level],'normal'); // đã gợi ý rồi thì thôi
+}
 
 /* ================== MÀN 1 ================== */
 async function hintStep(){
@@ -1023,7 +1072,7 @@ async function handle1(raw){
   if(phase==='askLadder'){
     if(has(p,K.ladderEx))return winLadder();
     if(has(p,K.cushion)||has(p,K.fish)){phase='play'}
-    else if(has(p,K.hint)){await say('Người ta dùng thang để làm gì vậy? Nó trông thế nào?','confused');setChips(['Là thứ có nhiều bậc để leo lên leo xuống']);return}
+    else if(wantHint(p)){await say('Người ta dùng thang để làm gì vậy? Nó trông thế nào?','confused');setChips(['Là thứ có nhiều bậc để leo lên leo xuống']);return}
     else{askFails++;await say(askFails<2?'Hmm… mình vẫn chưa hình dung ra. Người ta dùng thang để làm gì vậy?':'Thang… có giống cầu không? Hay là thứ gì đó để leo? 🤔','confused');setChips(['Là thứ có nhiều bậc để leo lên leo xuống']);return}
   }
   if(phase==='cushionWait'){
@@ -1031,7 +1080,7 @@ async function handle1(raw){
     if(has(p,K.ladder)||has(p,K.fish)){phase='play';await toCloud()}
     else{await say('Mèo vẫn run quá, chưa dám nhảy… Bạn nói gì đó với mèo đi!','sad');setChips(['Nhảy xuống đi mèo, đừng sợ!']);return}
   }
-  if(has(p,K.hint))return hintStep();
+  if(wantHint(p))return hintStep();
   if(has(p,K.who)){await say('Mình là **Mây**, một đám mây vừa thức dậy sáng nay! ☁️','happy');await say('Hình như mình còn *biến hình* được nữa… nhưng chỉ thành những thứ mình hiểu thôi.','normal');setChips(['Cứu con mèo đi!','Biến thành cái gì đó đi']);return}
   if(has(p,K.where)){await say('Hình như là một thị trấn nhỏ… Mình mới tới thôi, chưa biết gì nhiều. Nhưng bé mèo kia cần giúp kìa!','normal');return}
   if(has(p,K.ladder)){
@@ -1050,7 +1099,7 @@ async function handle1(raw){
   if(has(p,K.love)){await say('Hihi, bạn nói vậy mình ngại quá ☺️','happy');return}
   if(has(p,K.greet)){await say('Chào bạn! 👋 Mình là Mây. Bạn giúp mình cứu bé mèo kia nhé?','happy');return}
   if(has(p,['mèo','meo'])){sfx.meow();await failed('Bé mèo đang run lắm. Mình phải làm gì để giúp nó đây?');setEmo('sad');return}
-  lastFall=(lastFall+1)%FALL.length;await failed(FALL[lastFall]);setEmo('confused');
+  await fallback(raw);
 }
 async function doLiteral(){
   await say('Được! Mình bay lên chỗ mèo đây! 💨','normal');
@@ -1211,7 +1260,7 @@ async function pickPerson(pp){
 }
 async function handle2(raw){
   const p=prep(raw),asking=p.q||has(p,K2.ask);
-  if(has(p,K.hint))return hint2();
+  if(wantHint(p))return hint2();
   if(phase==='ask'){
     if(kid.crying){
       if(has(p,K2.comfort))return comfortKid(false);
@@ -1247,7 +1296,7 @@ async function handle2(raw){
   if(has(p,K.love)){await say('Hihi, bạn nói vậy mình ngại quá ☺️','happy');return}
   if(has(p,K.greet)){await say('Chào bạn! Mình đang giúp em bé tìm mẹ nè.','happy');return}
   if(has(p,K.who)){await say('Mình là Mây đây! Hình như chỉ có trẻ con mới nghe được mình nói thôi.','happy');return}
-  lastFall=(lastFall+1)%FALL.length;await failed(FALL[lastFall]);setEmo('confused');
+  await fallback(raw);
 }
 async function winLight(){
   phase='busy';setChips([]);
@@ -1418,7 +1467,7 @@ async function reconcile(sol){
 }
 async function handle3(raw){
   const p=prep(raw),nm=names(p),ready=ready3();
-  if(has(p,K.hint))return hint3();
+  if(wantHint(p))return hint3();
   const isTell=has(p,K3.tell)&&nm.length>0&&(has(p,K3.msg)||(nm.length>=2&&!has(p,K3.force)));
   if(isTell){if(ready)return winMessage(nm[0]);fails++;await say('Mình còn chưa biết bạn ấy **thật ra** nghĩ gì mà… Nghe từng bạn kể trước đã nhé?','confused');setChips(chips3());return}
   if(has(p,K3.force))return doForce();
@@ -1436,7 +1485,7 @@ async function handle3(raw){
   if(has(p,K.transform)){await failed('Biến thành gì để hai bạn lại gần nhau nhỉ…');setEmo('confused');return}
   if(has(p,K.love)){await say('Hihi, bạn nói vậy mình ngại quá ☺️','happy');return}
   if(has(p,K.greet)){await say('Chào bạn! Hai bạn nhỏ kia đang giận nhau kìa…','sad');return}
-  lastFall=(lastFall+1)%FALL.length;await failed(FALL[lastFall]);setEmo('confused');
+  await fallback(raw);
 }
 async function intro3(){
   phase='intro';setEmo('happy');may.x=-12;may.y=30;
@@ -1549,7 +1598,7 @@ async function memEnd(sol){
 }
 async function handle4(raw){
   const p=prep(raw),asking=p.q||has(p,K4.ask);
-  if(has(p,K.hint))return hint4();
+  if(wantHint(p))return hint4();
   if(has(p,K4.photo)){
     if(has(p,K4.fixPhoto)){await failed('Ảnh nhòe vì nước mưa mất rồi… lau cũng không rõ lại được 😢');setEmo('sad');return}
     await kidSay('Ảnh bà nội đó. Mái nhà dột, mưa làm nhòe hết rồi…');await say('Ảnh thì nhòe… nhưng trong lòng ông chắc vẫn còn nhớ đó. Mình hỏi ông thử xem?','normal');setChips(chips4());return}
@@ -1583,7 +1632,7 @@ async function handle4(raw){
   if(has(p,K.transform)){await failed('Biến thành gì để ông nhớ lại bà nhỉ… Mình phải biết bà trông thế nào đã.');setEmo('confused');return}
   if(has(p,K.love)){await say('Hihi, bạn nói vậy mình ngại quá ☺️','happy');return}
   if(has(p,K.greet)){await kidSay('Ông ơi, Mây chào ông đó! À… ông không nghe thấy Mây đâu.');return}
-  lastFall=(lastFall+1)%FALL.length;await failed(FALL[lastFall]);setEmo('confused');
+  await fallback(raw);
 }
 async function intro4(){
   phase='intro';setEmo('happy');may.x=-12;may.y=40;
@@ -1615,15 +1664,29 @@ async function handle5(raw){
   if(has(p,['gợi ý','goi y','hint']))return hint5();
   if(phase==='p5a'){
     if(has(p,RUDE)){await say('…Ừ. Có lẽ bạn cũng mệt rồi.','sad');await say('Nhưng… mình vẫn muốn nghe bạn nói thêm một chút.','sad');return}
-    youWords=raw.trim();return fade5(youWords);
+    if(has(p,KIND5)){youWords=raw.trim();return fade5(youWords)}
+    off5++;const w=raw.trim().split(/\s+/),echo=w.slice(0,6).join(' ')+(w.length>6?'…':'');
+    if(off5>=4){await say('…Ừm. Dù sao thì, bạn vẫn ở đây với mình. Vậy là đủ rồi.','sad');return fade5('')}
+    if(p.q||has(p,['sao','gì','thế nào','bị gì','làm sao'])){
+      await say('Mình… đang khô dần đi. Nắng quá, mà mình đã dùng gần hết nước để giúp mọi người rồi.','sad');
+      await say('Mình không cần gì to tát đâu. Chỉ muốn nghe bạn nói một câu với mình thôi…','sad');return}
+    await say([`*"${echo}"*… Hì, bạn đang nói chuyện khác rồi đó.`,`*"${echo}"* hả…? Ừm…`,`…Mình hơi buồn một chút.`][off5-1],'sad');
+    await say(off5===1?'Mình đang hỏi thật đó… Bạn ơi, còn mình thì sao?':'Lúc mình mệt thế này… bạn muốn nói gì với mình?','sad');
+    if(off5===2)await hint5();return;
   }
+  if(!has(p,BACK5)&&!has(p,KIND5)&&off5b<2){off5b++;
+    await kidSay(off5b===1?'Hả…? Bạn ơi, giờ không phải lúc đâu. Mây biến mất rồi kìa!':'Mây làm từ nước mưa mà… Mưa rơi xuống rồi thì đi đâu nhỉ? Mình làm gì để Mây quay lại đây?');return}
   return reborn5(p);
 }
+let off5=0,off5b=0;
+// những câu quan tâm, cảm ơn, động viên… mới chạm tới Mây
+const KIND5=['cảm ơn','cám ơn','thank','nghỉ','nghỉ ngơi','có mình','có tụi mình','có tôi','có tớ','có bạn','ở đây','bên cạnh','ở bên','cô đơn','đừng sợ','đừng buồn','đừng lo','đừng khóc','khóc đi','yêu','thương','quý','giỏi','tuyệt','tốt bụng','dễ thương','tốt','giúp','đến lượt','lo cho','chăm sóc','cố lên','mạnh mẽ','không sao','ổn mà','sẽ ổn','tin','xứng đáng','bạn của','bạn bè','tự hào','quan trọng','quan tâm','cần','nhờ','chia sẻ','đi cùng','ở lại','uống nước','mưa','nước','ôm','vỗ về','che','mệt','được phép','hạnh phúc','vui','nhớ','biết ơn','ngưỡng mộ','xin lỗi','an ủi','hãy để','để mình','để tôi','để tớ','đi chơi','nói đi','kể đi','sao cũng được','luôn'];
+const BACK5=['đợi','chờ','nắng','bốc hơi','bay lên','hơi nước','nước','gọi','hét','kêu','gọi to','tin','quay lại','trở lại','quay về','về','mong','hy vọng','hi vọng','ước','cầu','mây ơi','mưa','vũng','tìm','nhớ','sẽ','chắc chắn'];
 async function fade5(words){
   phase='busy';setChips([]);
   const q=words.length>90?words.slice(0,88)+'…':words;
-  await say('Bạn nói… *"'+q+'"*','confused');
-  await say('Chưa ai nói với mình như thế bao giờ… 🥹','happy');
+  if(words){await say('Bạn nói… *"'+q+'"*','confused');
+  await say('Chưa ai nói với mình như thế bao giờ… 🥹','happy')}
   await narr('*Mây xúc động quá… và bật khóc.*');
   s5.rain=1;tween(s5,{cool:1},6500);tween(s5,{flowers:1},7500);tween(s5,{puddle:1},5000);tween(may,{sc:0},7500,{linear:true});
   await say('Hì… nước mắt của mình rơi thành mưa rồi nè…','happy');
@@ -1678,7 +1741,7 @@ function showEnd(){
   document.getElementById('endScr').classList.remove('hide');
 }
 async function intro5(){
-  phase='intro';setEmo('sad');may.x=100;may.y=46;may.sc=1;
+  phase='intro';off5=off5b=0;youWords='';setEmo('sad');may.x=100;may.y=46;may.sc=1;
   await narr('*Mùa hè. Đã nhiều ngày rồi không có lấy một giọt mưa…*');
   await say('Nắng quá… 🥵','sad');
   await tween(may,{sc:.85},1500);
